@@ -185,7 +185,8 @@ function FactCheck({ verification, outdated }: { verification: Verification; out
               <li key={s.url}>
                 <a href={s.url} target="_blank" rel="noopener noreferrer">
                   {s.title}
-                </a>
+                </a>{' '}
+                <CopyLink url={s.url} />
               </li>
             ))}
           </ul>
@@ -208,9 +209,12 @@ function SourceList({ items }: { items: StoryWithItems['items'] }) {
           const eng = engagementLabel(i.engagement);
           return (
             <li key={i.id} className="flex flex-col gap-1">
-              <a href={i.url} target="_blank" rel="noopener noreferrer" className="font-semibold">
-                {i.title}
-              </a>
+              <div>
+                <a href={i.url} target="_blank" rel="noopener noreferrer" className="font-semibold">
+                  {i.title}
+                </a>{' '}
+                <CopyLink url={i.url} />
+              </div>
               <p className="subtle small">
                 <span className="eyebrow">{i.source}</span>
                 {i.author ? <> · {i.author}</> : null}
@@ -318,9 +322,12 @@ function ProductFacts({ product }: { product: ProductEntry }) {
   const host = product.url ? hostOf(product.url) : null;
   if (product.url && host) {
     parts.push(
-      <a href={product.url} target="_blank" rel="noopener noreferrer" className="product-link">
-        {host} ↗
-      </a>,
+      <>
+        <a href={product.url} target="_blank" rel="noopener noreferrer" className="product-link">
+          {host} ↗
+        </a>{' '}
+        <CopyLink url={product.url} />
+      </>,
     );
   }
   return (
@@ -422,11 +429,10 @@ export function storyRef(id: number): string {
 }
 
 /**
- * The story's ID, copied in one click, so a story can be named exactly in a chat.
- * It sits in the card head, whose click handler skips .story-id, so copying never
- * toggles the card.
+ * One-click copy with a short "copied" or "failed" state, shared by the story ID
+ * button and the copy-link buttons.
  */
-function StoryId({ id }: { id: number }) {
+function useCopy(text: string) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
@@ -441,17 +447,45 @@ function StoryId({ id }: { id: number }) {
     };
     // navigator.clipboard is absent on a non-HTTPS origin.
     if (!navigator.clipboard) return show('failed');
-    navigator.clipboard.writeText(storyRef(id)).then(
+    navigator.clipboard.writeText(text).then(
       () => show('copied'),
       () => show('failed'),
     );
   };
 
+  return { state, copy };
+}
+
+/**
+ * The story's ID, copied in one click, so a story can be named exactly in a chat.
+ * It sits in the card head, whose click handler skips .story-id, so copying never
+ * toggles the card.
+ */
+function StoryId({ id }: { id: number }) {
+  const { state, copy } = useCopy(storyRef(id));
   return (
     <button type="button" className="story-id small" onClick={copy} title={`Copy "${storyRef(id)}"`}>
       <Icon name={state === 'copied' ? 'check' : 'copy'} size={13} />
       <span aria-live="polite">{state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : `#${id}`}</span>
       {state === 'idle' ? <span className="visually-hidden">: copy story ID</span> : null}
+    </button>
+  );
+}
+
+/**
+ * Copies a link's URL in one click. It is always a sibling of the link, never
+ * inside it, so a click on the link still opens it and a click here only copies.
+ * The card head's click handler skips .copy-link.
+ */
+function CopyLink({ url }: { url: string }) {
+  const { state, copy } = useCopy(url);
+  const label = state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy link';
+  return (
+    <button type="button" className="copy-link" onClick={copy} title={state === 'idle' ? `Copy link: ${url}` : label}>
+      <Icon name={state === 'copied' ? 'check' : state === 'failed' ? 'x' : 'copy'} size={13} />
+      <span className="visually-hidden" aria-live="polite">
+        {label}
+      </span>
     </button>
   );
 }
@@ -546,7 +580,7 @@ export default function StoryCard({
   const onHeadClick = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
       // The Terms glossary, the ID button and any link handle their own clicks.
-      if ((e.target as Element).closest('a, .glossary, .story-id')) return;
+      if ((e.target as Element).closest('a, .glossary, .story-id, .copy-link')) return;
       toggleOnClick(e);
     },
     [toggleOnClick],
@@ -626,6 +660,7 @@ export default function StoryCard({
         ) : (
           <span className="story-link" aria-hidden="true" />
         )}
+        {story.primaryUrl ? <CopyLink url={story.primaryUrl} /> : null}
         <button
           type="button"
           className={`btn btn-sm ${doneAt ? 'btn-ghost' : 'btn-secondary'}`}
@@ -659,9 +694,12 @@ export default function StoryCard({
               <Markdown
                 components={{
                   a: ({ href, children }) => (
-                    <a href={href} target="_blank" rel="noopener noreferrer">
-                      {children}
-                    </a>
+                    <>
+                      <a href={href} target="_blank" rel="noopener noreferrer">
+                        {children}
+                      </a>
+                      {href ? <CopyLink url={href} /> : null}
+                    </>
                   ),
                 }}
               >

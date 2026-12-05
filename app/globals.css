@@ -121,6 +121,27 @@
     background: var(--surface-3);
     color: var(--text);
   }
+  /* Copies the URL of the link it sits beside (StoryCard's CopyLink). */
+  .copy-link {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 4px;
+    background: none;
+    border: 0;
+    border-radius: var(--radius-sm);
+    color: var(--text-3);
+    vertical-align: middle;
+    cursor: pointer;
+  }
+  .copy-link:hover {
+    background: var(--surface-3);
+    color: var(--text);
+  }
+  /* In the foot it is a tap target of its own, between the link and Done. */
+  .story-foot > .copy-link {
+    flex-shrink: 0;
+    padding: 8px;
+  }
   .story-chevron {
     display: inline-flex;
     transition: transform 0.15s;
