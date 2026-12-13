@@ -12,6 +12,7 @@ import {
   markItemsFiltered,
   remindUpcomingEvents,
   setStoryDone,
+  setVerification,
   upsertItems,
   finishRun,
   startRun,
@@ -532,6 +533,40 @@ describe.skipIf(!hasDb)('db queries round trip', () => {
     expect((await getStoryWithItems(storyId))?.doneAt).toBeNull();
 
     expect((await setStoryDone(storyId, false))?.doneAt).toBeNull();
+  });
+
+  it('returns a done story to the feed when a verdict settles its claim', async () => {
+    const sql = db();
+    const check = async (from: string | null, to: 'confirmed' | 'unconfirmed' | 'disputed' | 'false') => {
+      const [row] = await sql`
+        INSERT INTO stories (lane, title, summary_short, score, done_at, verdict, verified_at)
+        VALUES ('ai', ${`__test_queries__ verdict ${from} to ${to}`}, 'A claim.', 4, now(), ${from},
+                ${from === null ? null : new Date()})
+        RETURNING id::int AS id, updated_at
+      `;
+      await setVerification(Number(row.id), { verdict: to, note: 'Checked.', sources: [] });
+      const [after] = await sql`SELECT done_at, verdict, updated_at FROM stories WHERE id = ${row.id}`;
+      expect(after.verdict).toBe(to);
+      // A verdict never re-sorts the feed by itself.
+      expect((after.updated_at as Date).getTime()).toBe((row.updated_at as Date).getTime());
+      return after.done_at === null ? 'returned' : 'done';
+    };
+
+    // The reader was waiting on these.
+    expect(await check('unconfirmed', 'confirmed')).toBe('returned');
+    expect(await check('disputed', 'confirmed')).toBe('returned');
+    // A correction is owed whatever the story carried before.
+    expect(await check('unconfirmed', 'false')).toBe('returned');
+    expect(await check('confirmed', 'false')).toBe('returned');
+    expect(await check(null, 'false')).toBe('returned');
+
+    // Nothing settled, or nothing new.
+    expect(await check(null, 'confirmed')).toBe('done');
+    expect(await check('confirmed', 'confirmed')).toBe('done');
+    expect(await check('false', 'false')).toBe('done');
+    expect(await check('unconfirmed', 'disputed')).toBe('done');
+    expect(await check('confirmed', 'unconfirmed')).toBe('done');
+    expect(await check('false', 'confirmed')).toBe('done');
   });
 
   it('splits the feed into to-read and done, and filters by day window and search', async () => {

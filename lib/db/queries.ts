@@ -541,6 +541,12 @@ export async function getStorySources(storyIds: number[]): Promise<Map<number, S
 /**
  * Stores a verdict and returns it as the story now carries it. `updated_at` is
  * deliberately left alone: see the column comment in schema.sql.
+ *
+ * A verdict that settles the claim clears `done_at`: the reader marked the story
+ * done while it was unconfirmed or disputed and is now owed the outcome, and a
+ * story found false is owed a correction whatever it carried before. A re-check
+ * only runs after `updated_at` moved (needsCheck), so the story is already near
+ * the top of the feed when it returns. The same verdict again changes nothing.
  */
 export async function setVerification(
   storyId: number,
@@ -550,7 +556,11 @@ export async function setVerification(
   const [row] = await sql`
     UPDATE stories
     SET verdict = ${v.verdict}, verdict_note = ${v.note},
-        verdict_sources = ${sql.json(v.sources as never)}, verified_at = now()
+        verdict_sources = ${sql.json(v.sources as never)}, verified_at = now(),
+        -- The right-hand side reads the row as it was, so verdict is the old one.
+        done_at = CASE WHEN (${v.verdict === 'confirmed'} AND verdict IN ('unconfirmed', 'disputed'))
+                         OR (${v.verdict === 'false'} AND verdict IS DISTINCT FROM 'false')
+                       THEN NULL ELSE done_at END
     WHERE id = ${storyId}
     RETURNING verified_at
   `;
