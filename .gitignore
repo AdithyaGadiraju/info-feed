@@ -16,3 +16,6 @@ coverage/
 .env~
 reports/
 research_notes/
+
+# what the last digest / worker run printed (lib/runLog.ts)
+logs/

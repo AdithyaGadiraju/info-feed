@@ -23,8 +23,17 @@ import { ingest } from '../lib/sources/index';
 import { enrichLane } from '../lib/enrich/run';
 import { explainNewStories } from '../lib/explain/run';
 import { digestLane, prepareLane } from '../lib/digest/run';
+import { logToFile } from '../lib/runLog';
 
 const MAX_SINCE_HOURS = 72;
+
+/**
+ * The last digest's time is when its stories were marked, minutes after that run
+ * fetched its sources. An item published in between is older than that time, so the
+ * next run would skip it for good. The window therefore starts this much earlier;
+ * items already stored are matched by id and are not enriched twice.
+ */
+const SINCE_OVERLAP_MS = 60 * 60_000;
 
 interface Args {
   lanes: Lane[];
@@ -165,13 +174,16 @@ async function mark({ out, stories }: PreparedLane): Promise<LaneOutcome> {
 async function main(): Promise<void> {
   const { lanes, sinceHours } = parseArgs(process.argv.slice(2));
 
+  // Everything printed from here on is also in logs/digest.log, replaced each run.
+  logToFile('digest');
+
   // The schema is applied on every run so a fresh checkout on a second machine
   // needs no separate setup step (ADR 0001).
   await migrate();
 
   const since = sinceHours
     ? new Date(Date.now() - sinceHours * 3600_000)
-    : await getLastDigestAt(MAX_SINCE_HOURS);
+    : new Date((await getLastDigestAt(MAX_SINCE_HOURS)).getTime() - SINCE_OVERLAP_MS);
 
   const startedAt = new Date();
   console.log(

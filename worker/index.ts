@@ -17,6 +17,7 @@ import { ingest } from '../lib/sources/index';
 import { enrichLane } from '../lib/enrich/run';
 import { explainNewStories } from '../lib/explain/run';
 import { digestLane } from '../lib/digest/run';
+import { logToFile } from '../lib/runLog';
 
 const INGEST_CRON = '*/30 * * * *';
 const DIGEST_CRON = '0 8,18 * * *';
@@ -120,6 +121,8 @@ async function runDigest(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  // Also in logs/worker.log, replaced on each start and when it reaches 5 MB.
+  logToFile('worker');
   await migrate();
 
   const tz = env.tz;
