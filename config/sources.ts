@@ -272,7 +272,7 @@ export const sourcesConfig: SourcesConfig = {
     // games
     { lane: 'games', name: 'Eurogamer', url: 'https://www.eurogamer.net/feed' },
     { lane: 'games', name: 'Rock Paper Shotgun', url: 'https://www.rockpapershotgun.com/feed' },
-    { lane: 'games', name: 'IGN', url: 'https://feeds.ign.com/ign/games-all' },
+    { lane: 'games', name: 'IGN', url: 'https://feeds.feedburner.com/ign/games-all' },
     // markets
     { lane: 'markets', name: 'CoinDesk', url: 'https://www.coindesk.com/arc/outboundfeeds/rss/' },
     { lane: 'markets', name: 'CNBC Markets', url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258' },
