@@ -84,13 +84,50 @@ describe('validateEnrichResult', () => {
     expect(result.errors.join(' ')).toContain('already claimed');
   });
 
-  it('rejects an item id both assigned and dropped', () => {
+  it('keeps the assignment when an item id is both assigned and dropped', () => {
     const body = validResponse();
-    body.dropped = [3, 4];
+    body.dropped = [3, 1, 4];
+    const result = validate(body);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.droppedAlsoAssigned).toEqual([3, 1]);
+    expect(result.value.dropped).toEqual([4]);
+    expect(result.value.assignments.map((a) => a.itemIds)).toEqual([[1, 2], [3]]);
+    expect(result.leftover).toEqual([]);
+  });
+
+  it('reports no overlap on a clean response', () => {
+    const result = validate(validResponse());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.droppedAlsoAssigned).toEqual([]);
+  });
+
+  it('still rejects an id twice in dropped, even when it is also assigned', () => {
+    const body = validResponse();
+    body.dropped = [3, 3, 4];
     const result = validate(body);
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.errors.join(' ')).toContain('already claimed');
+    expect(result.errors.join(' ')).toContain('appears twice in dropped');
+  });
+
+  it('still rejects a duplicate inside dropped', () => {
+    const body = validResponse();
+    body.dropped = [4, 4];
+    const result = validate(body);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors.join(' ')).toContain('already claimed by dropped[0]');
+  });
+
+  it('still rejects an unknown id in dropped', () => {
+    const body = validResponse();
+    body.dropped = [4, 99];
+    const result = validate(body);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors.join(' ')).toContain('99 was not in this batch');
   });
 
   it('rejects a detail summary on a score-2 story', () => {

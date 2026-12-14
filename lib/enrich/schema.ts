@@ -141,6 +141,12 @@ export interface ValidationOk {
    * Callers log this list so a model that systematically drops the tail is visible.
    */
   leftover: number[];
+  /**
+   * Ids the model put both in an assignment and in "dropped". The assignment
+   * wins and the id is removed from `dropped`: rejecting would cost a whole
+   * retry over a contradiction with an obvious safe reading. Callers log it.
+   */
+  droppedAlsoAssigned: number[];
 }
 
 export interface ValidationErr {
@@ -313,14 +319,30 @@ export function validateEnrichResult(
   });
 
   const dropped: number[] = [];
+  const droppedAlsoAssigned: number[] = [];
   (parsed.dropped as unknown[]).forEach((id, i) => {
-    if (claim(id, `dropped[${i}]`)) dropped.push(id as number);
+    const where = `dropped[${i}]`;
+    // An id an assignment already holds: the assignment wins, the drop is ignored.
+    // Only the first such mention; a second one is a duplicate inside "dropped".
+    if (
+      isInt(id) &&
+      claimed.get(id)?.startsWith('assignments[') &&
+      !droppedAlsoAssigned.includes(id)
+    ) {
+      droppedAlsoAssigned.push(id);
+      return;
+    }
+    if (droppedAlsoAssigned.includes(id as number)) {
+      errors.push(`${where}: item id ${id} appears twice in dropped`);
+      return;
+    }
+    if (claim(id, where)) dropped.push(id as number);
   });
 
   if (errors.length > 0) return fail();
 
   const leftover = pendingIds.filter((id) => !claimed.has(id));
-  return { ok: true, value: { assignments, dropped }, leftover };
+  return { ok: true, value: { assignments, dropped }, leftover, droppedAlsoAssigned };
 }
 
 /**

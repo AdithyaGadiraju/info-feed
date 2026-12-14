@@ -173,6 +173,12 @@ async function enrichChunk(
       continue;
     }
 
+    if (validated.droppedAlsoAssigned.length > 0) {
+      console.info(
+        `enrich ${lane}: ${validated.droppedAlsoAssigned.length} item(s) listed as both assigned and dropped; kept the assignment`,
+      );
+    }
+
     if (validated.leftover.length > 0) {
       // Not a failure: these ids keep story_id NULL and the next run sees them.
       console.warn(
