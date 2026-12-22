@@ -3,7 +3,7 @@
 A personal news digest across eight lanes: **ai** (AI News), **ai_dev** (AI Dev), **ai_gamedev** (AI Gamedev), **events** (Events), **markets**, **betting**, **gamedev**, **games**.
 
 It ingests free sources (RSS, Reddit, Hacker News, Hugging Face, GitHub, Steam, crypto prices, and optionally
-Twitter), uses one Claude call per lane to cluster the raw items into stories with a
+Twitter), uses Claude or Codex to cluster the raw items into stories with a
 short summary and a 1–5 score, fact-checks the best ones, and serves a live
 scrolling feed behind basic auth. (It used to post a digest to Discord too; that was
 removed on 2026-11-20. The web feed is the only place to read it.)
@@ -77,8 +77,7 @@ done. The digest's fact-check ignores done entirely.
 
 ## Setup
 
-Requires **Node 24+** and, for the default LLM transport, the **`claude` CLI** logged in
-on the machine that runs the digest.
+Requires **Node 24+** and a signed-in Claude or Codex CLI on the machine running the digest, or an Anthropic API key. See [LLM transport](#llm-transport).
 
 ```bash
 git clone <repo> info-feed && cd info-feed
@@ -171,7 +170,7 @@ when it matters. To turn the check off, set `VERIFY_STORIES=off`.
 
 ## The dials
 
-**`LLM_MODEL`** — which model does the clustering, summarising and scoring.
+**`LLM_MODEL`** (Claude only) — which model does the clustering, summarising and scoring.
 
 | Value | When |
 | --- | --- |
@@ -218,7 +217,7 @@ Two things fall out of that.
 **Output tokens are 70% of the bill.** They are the detail summaries. The lever is
 the score threshold for generating them, not the number of sources you ingest.
 
-**Every CLI call carries about 14k tokens of Claude Code's own overhead** before
+**Every Claude CLI call carries about 14k tokens of Claude Code's own overhead** before
 your prompt starts, even with `--restricted`. That makes the number of calls matter
 as much as the amount of content, and it is why enrichment never runs for an empty
 lane.
@@ -243,6 +242,25 @@ A digest checks up to 8 stories per lane (12 for `ai_gamedev`), so a full run is
 to 60 checks, about $5-7 on top. A typical run checks far fewer. `VERIFY_STORIES=off` removes the cost.
 
 ## LLM transport
+
+To use Codex, run `codex login` once and set `LLM_TRANSPORT=codex` in `.env`.
+Then run `npm run digest` as usual. The same setting covers the worker, single
+enrichment runs and both backfills. Restart any running worker after changing it.
+Switch back with `LLM_TRANSPORT=cli`. Your Claude model setting stays intact.
+
+Codex uses `gpt-6.2-sol` with low reasoning effort and subagents disabled.
+Set `CODEX_MODEL` to override the model. Each call runs
+in a temporary directory with user config ignored, shell and apps disabled,
+and live web search enabled only for fact-checks and product explanations.
+Use a recent native Codex CLI (tested with 0.179.0). Codex reports token usage
+without dollar costs. The digest logs progress per full batch and totals tokens
+from successful calls. If Codex reports a usage limit, the digest stops launching
+new calls. Unfinished checks remain eligible for the next digest.
+For a per-run cap, set `CODEX_DIGEST_MAX_CALLS=25` in `.env`. Blank keeps full
+coverage. The cap counts CLI calls including retries across all lanes, verification
+and product explanations. Calls vary in token use and may include several searches.
+The cap applies only to the digest. Concurrency controls simultaneous calls. The Claude CLI budget `LLM_MAX_CALL_USD` does not apply.
+
 
 `LLM_TRANSPORT=cli` (default) spawns the local `claude` CLI in headless mode, using
 Gadi's Claude subscription. No API key, no bill. It ties the digest to a machine where

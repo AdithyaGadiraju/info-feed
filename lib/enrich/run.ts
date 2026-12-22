@@ -20,6 +20,7 @@ import { extractJsonObject, validateEnrichResult } from './schema';
 import {
   addUsage,
   CliTimeoutError,
+  DigestLimitError,
   complete,
   EMPTY_USAGE,
   formatUsage,
@@ -73,7 +74,7 @@ export async function writeWithConnectRetry<T>(lane: Lane, write: () => Promise<
 
 /** The ceiling for this run's transport; `opts.chunkSize` may lower it, never raise it. */
 export function maxChunkSize(): number {
-  return env.llmTransport === 'cli' ? CLI_CHUNK_SIZE : CHUNK_SIZE;
+  return env.llmTransport === 'api' ? CHUNK_SIZE : CLI_CHUNK_SIZE;
 }
 
 export interface EnrichLaneResult {
@@ -162,7 +163,7 @@ async function enrichChunk(
       // A timeout is about the size of the batch, not about luck. Two more
       // attempts on the same items would spend the ceiling twice over to fail
       // the same way, so stop and leave them pending for a smaller next run.
-      if (err instanceof CliTimeoutError) break;
+      if (err instanceof CliTimeoutError || err instanceof DigestLimitError) break;
       continue;
     }
 
@@ -264,6 +265,9 @@ export async function enrichLane(
       out.extended += chunk.applied.extended;
       out.dropped += chunk.applied.dropped;
       remaining -= items.length;
+      if (env.llmTransport === 'codex' && items.length === take) {
+        console.log(`enrich ${lane}: ${itemsIn} items processed in ${out.usage.length} call(s)`);
+      }
 
       // A leftover id is still pending, so refetching would hand it back forever.
       if (chunk.leftover.length > 0) break;

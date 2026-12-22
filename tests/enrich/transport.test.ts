@@ -1,0 +1,60 @@
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { afterEach, expect, it, vi } from 'vitest';
+import { complete, DigestLimitError, DigestUsage, EMPTY_USAGE, formatCost } from '../../lib/enrich/transport';
+
+const spawn = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', () => ({ spawn }));
+
+afterEach(() => vi.unstubAllEnvs());
+
+it('still routes cli to Claude and reads its response envelope and price', async () => {
+  vi.stubEnv('LLM_TRANSPORT', 'cli');
+  vi.stubEnv('LLM_MODEL', 'claude-sonnet-5');
+  vi.stubEnv('CODEX_MODEL', 'other');
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+  });
+  spawn.mockReturnValueOnce(child);
+  const result = complete('instructions', 'feed items');
+  expect(spawn).toHaveBeenCalledWith('claude', expect.arrayContaining(['--model', 'claude-sonnet-5']), expect.anything());
+  expect(child.stdin.read().toString()).toBe('feed items');
+  child.stdout.end(JSON.stringify({
+    result: '{"assignments":[],"dropped":[1]}', total_cost_usd: 0.05,
+    usage: { input_tokens: 42, output_tokens: 15, cache_read_input_tokens: 2 },
+  }));
+  child.emit('close', 0);
+  expect(await result).toEqual({
+    text: '{"assignments":[],"dropped":[1]}', costUsd: 0.05,
+    usage: { inputTokens: 42, outputTokens: 15, cacheReadTokens: 2, cacheCreationTokens: 0 },
+  });
+  expect(formatCost(0.05)).toBe('$0.0500');
+});
+
+it('counts completed tokens and stops queued calls after a quota error', async () => {
+  const usage = new DigestUsage();
+  const call = vi.fn().mockResolvedValueOnce({
+    text: '{}', usage: { ...EMPTY_USAGE, inputTokens: 10, outputTokens: 5 },
+  }).mockRejectedValueOnce(new Error('You’ve hit your usage limit.'));
+  await usage.run(call);
+  await expect(usage.run(call)).rejects.toBeInstanceOf(DigestLimitError);
+  await expect(usage.run(call)).rejects.toBeInstanceOf(DigestLimitError);
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(usage.calls).toBe(2);
+  expect(usage.tokens).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+});
+
+it('does not confuse transient failures with quota exhaustion', async () => {
+  const usage = new DigestUsage();
+  await expect(usage.run(async () => { throw new Error('timeout'); })).rejects.toThrow('timeout');
+  expect(usage.stopReason).toBeUndefined();
+});
+
+it('reserves slots before parallel calls start', async () => {
+  const usage = new DigestUsage(2);
+  const call = vi.fn().mockResolvedValue({ text: '{}', usage: EMPTY_USAGE });
+  const results = await Promise.allSettled([usage.run(call), usage.run(call), usage.run(call)]);
+  expect(results.map(r => r.status)).toEqual(['fulfilled', 'fulfilled', 'rejected']);
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(usage.stopReason).toMatch(/cap/);
+});

@@ -10,6 +10,7 @@ import cron, { type ScheduledTask } from 'node-cron';
 import { closeDb, dashboardUrl, isProjectPausedError } from '../lib/db/client';
 import { migrate } from '../lib/db/migrate';
 import { countPendingItems, pruneOldBodies } from '../lib/db/queries';
+import { formatCost } from '../lib/enrich/transport';
 import { env } from '../lib/env';
 import type { Lane } from '../lib/db/types';
 import { sourcesConfig } from '../config/sources';
@@ -94,14 +95,14 @@ async function runEnrich(minPending = 1): Promise<void> {
       );
     }
   }
-  if (cost > 0) console.log(`  enrich: $${cost.toFixed(4)} of model usage`);
+  if (cost > 0) console.log(`  enrich: ${formatCost(cost)}`);
 
   // The products & tech section for the stories enrichment just wrote.
   const explained = await explainNewStories();
   if (explained.picked > 0) {
     console.log(
       `  explain: ${explained.written} of ${explained.picked} stories, ${explained.entries} entries | ` +
-        `$${explained.costUsd.toFixed(4)}`,
+        `${formatCost(explained.costUsd)}`,
     );
   }
 }

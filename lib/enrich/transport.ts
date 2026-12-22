@@ -1,16 +1,6 @@
-/**
- * One `complete()` behind two very different back ends (ADR 0003).
- *
- * v1 runs on `cli`: the local `claude` binary, authenticated by Gadi's Claude
- * subscription, so enrichment costs rate-limit window rather than dollars. The
- * `api` path exists so the worker can move off this Mac later without the rest of
- * lib/enrich changing.
- *
- * Two callers share it: enrichment (no tools, the enrichment schema) and the
- * fact-check in lib/verify (web search on, its own schema). The defaults are
- * enrichment's, so that call is unchanged by the options below.
- */
+/** Shared completion interface for the local CLIs and Anthropic API. */
 import { spawn } from 'node:child_process';
+import { runCodex } from './codex';
 import Anthropic from '@anthropic-ai/sdk';
 import { env } from '../env';
 import { ENRICH_JSON_SCHEMA } from './schema';
@@ -49,8 +39,12 @@ export function sumUsage(list: TokenUsage[]): TokenUsage {
   return list.reduce(addUsage, EMPTY_USAGE);
 }
 
+export function formatCost(costUsd: number): string {
+  return env.llmTransport === 'codex' ? 'cost unavailable' : '$' + costUsd.toFixed(4);
+}
+
 export function formatUsage(u: TokenUsage, costUsd?: number): string {
-  const cost = costUsd === undefined ? '' : ` | $${costUsd.toFixed(4)}`;
+  const cost = costUsd === undefined ? '' : ` | ${formatCost(costUsd)}`;
   return `tokens in ${u.inputTokens} (cache write ${u.cacheCreationTokens}, cache read ${u.cacheReadTokens}) out ${u.outputTokens}${cost}`;
 }
 
@@ -70,8 +64,8 @@ const WEB_TOOLS = 'WebSearch,WebFetch';
  * again for a certain second failure, so `enrichChunk` stops on this one.
  */
 export class CliTimeoutError extends Error {
-  constructor(ms: number) {
-    super(`claude CLI timed out after ${ms}ms`);
+  constructor(ms: number, provider = 'claude') {
+    super(`${provider} CLI timed out after ${ms}ms`);
     this.name = 'CliTimeoutError';
   }
 }
@@ -109,14 +103,57 @@ async function withSlot<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+// A digest is a one-shot process. Keep its usage accounting separate from the
+// long-lived worker, which must be able to run again after a quota reset.
+export class DigestLimitError extends Error {}
+
+export class DigestUsage {
+  calls = 0;
+  tokens = EMPTY_USAGE;
+  stopReason?: string;
+
+  constructor(private readonly maxCalls = Infinity) {}
+
+  async run(call: () => Promise<CompletionResult>): Promise<CompletionResult> {
+    if (this.calls >= this.maxCalls) this.stopReason ??= 'Codex digest call cap reached';
+    if (this.stopReason) throw new DigestLimitError(this.stopReason);
+    this.calls++;
+    try {
+      const result = await call();
+      this.tokens = addUsage(this.tokens, result.usage);
+      return result;
+    } catch (err) {
+      if (err instanceof Error && /hit your usage limit|usage_limit_reached/i.test(err.message)) {
+        this.stopReason = 'Codex account usage limit reached';
+        throw new DigestLimitError(err.message);
+      }
+      throw err;
+    }
+  }
+}
+
+let digestUsage: DigestUsage | undefined;
+
+export function startDigestUsage(): DigestUsage {
+  digestUsage = new DigestUsage(env.codexDigestMaxCalls);
+  return digestUsage;
+}
+
 export function complete(
   system: string,
   user: string,
   opts: CompletionOptions = {},
 ): Promise<CompletionResult> {
-  return withSlot(() =>
-    env.llmTransport === 'api' ? completeViaApi(system, user, opts) : completeViaCli(system, user, opts),
-  );
+  return withSlot(() => {
+    switch (env.llmTransport) {
+      case 'api': return completeViaApi(system, user, opts);
+      case 'codex': {
+        const call = () => runCodex(system, user, opts, runCli);
+        return digestUsage ? digestUsage.run(call) : call();
+      }
+      case 'cli': return completeViaCli(system, user, opts);
+    }
+  });
 }
 
 // ---- cli ----
@@ -184,8 +221,45 @@ export function completeViaCli(
     system,
   ];
 
-  return new Promise<CompletionResult>((resolve, reject) => {
-    const child = spawn('claude', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  return runCli('claude', args, user, timeoutMs).then(parseClaude);
+}
+
+function parseClaude(stdout: string): CompletionResult {
+  let env_: CliEnvelope;
+  try {
+    env_ = JSON.parse(stdout) as CliEnvelope;
+  } catch {
+    throw new Error(`claude CLI did not print JSON: ${stdout.trim().slice(0, 300)}`);
+  }
+  if (env_.is_error) {
+    throw new Error(`claude CLI reported an error: ${String(env_.result).slice(0, 500)}`);
+  }
+  if (typeof env_.result !== 'string') {
+    throw new Error('claude CLI response had no .result string');
+  }
+  return {
+    // .result is the model's text; the JSON answer is inside it and needs a
+    // second parse, which is extractJsonObject's job.
+    text: env_.result,
+    usage: {
+      inputTokens: n(env_.usage?.input_tokens),
+      outputTokens: n(env_.usage?.output_tokens),
+      cacheCreationTokens: n(env_.usage?.cache_creation_input_tokens),
+      cacheReadTokens: n(env_.usage?.cache_read_input_tokens),
+    },
+    costUsd: typeof env_.total_cost_usd === 'number' ? env_.total_cost_usd : undefined,
+  };
+}
+
+export function runCli(
+  provider: 'claude' | 'codex',
+  args: string[],
+  input: string,
+  timeoutMs = CLI_TIMEOUT_MS,
+  cwd?: string,
+): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const child = spawn(provider, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
 
     let stdout = '';
     let stderr = '';
@@ -195,15 +269,17 @@ export function completeViaCli(
       if (settled) return;
       settled = true;
       child.kill('SIGKILL');
-      reject(new CliTimeoutError(timeoutMs));
+      reject(new CliTimeoutError(timeoutMs, provider));
     }, timeoutMs);
 
-    const finish = (err: Error | null, value?: CompletionResult): void => {
+    const finish = (err: Error | null, value = ''): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (err) reject(err);
-      else resolve(value as CompletionResult);
+      if (err) {
+        child.kill();
+        reject(err);
+      } else resolve(value);
     };
 
     child.stdout.setEncoding('utf8');
@@ -215,44 +291,30 @@ export function completeViaCli(
       stderr += c;
     });
 
-    child.on('error', (err) => finish(new Error(`could not spawn claude: ${err.message}`)));
+    child.on('error', (err) => finish(new Error(`could not spawn ${provider}: ${err.message}`)));
 
     child.on('close', (code) => {
       if (code !== 0) {
-        finish(new Error(`claude CLI exited ${code}: ${stderr.trim().slice(0, 500)}`));
+        let reason = stderr.trim();
+        try {
+          if (provider === 'claude') {
+            const envelope: CliEnvelope = JSON.parse(stdout);
+            if (envelope.is_error && typeof envelope.result === 'string') reason = envelope.result;
+          } else {
+            const last = JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
+            if (last.type === 'turn.failed') reason = last.error?.message ?? reason;
+          }
+        } catch {
+          // The CLI can exit before emitting JSON. Avoid logging raw feed data.
+        }
+        finish(new Error(`${provider} CLI exited ${code}: ${reason.slice(-500)}`));
         return;
       }
-      let env_: CliEnvelope;
-      try {
-        env_ = JSON.parse(stdout) as CliEnvelope;
-      } catch {
-        finish(new Error(`claude CLI did not print JSON: ${stdout.trim().slice(0, 300)}`));
-        return;
-      }
-      if (env_.is_error) {
-        finish(new Error(`claude CLI reported an error: ${String(env_.result).slice(0, 500)}`));
-        return;
-      }
-      if (typeof env_.result !== 'string') {
-        finish(new Error('claude CLI response had no .result string'));
-        return;
-      }
-      finish(null, {
-        // .result is the model's text; the JSON answer is inside it and needs a
-        // second parse, which is extractJsonObject's job.
-        text: env_.result,
-        usage: {
-          inputTokens: n(env_.usage?.input_tokens),
-          outputTokens: n(env_.usage?.output_tokens),
-          cacheCreationTokens: n(env_.usage?.cache_creation_input_tokens),
-          cacheReadTokens: n(env_.usage?.cache_read_input_tokens),
-        },
-        costUsd: typeof env_.total_cost_usd === 'number' ? env_.total_cost_usd : undefined,
-      });
+      finish(null, stdout);
     });
 
-    child.stdin.on('error', (err: Error) => finish(new Error(`claude stdin: ${err.message}`)));
-    child.stdin.end(user, 'utf8');
+    child.stdin.on('error', (err: Error) => finish(new Error(`${provider} stdin: ${err.message}`)));
+    child.stdin.end(input, 'utf8');
   });
 }
 

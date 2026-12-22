@@ -11,7 +11,7 @@ import { finishRun, getStorySources, setVerification, startRun } from '../db/que
 import type { Lane, StorySource, StoryWithLink, Verdict, Verification } from '../db/types';
 import { env } from '../env';
 import { extractJsonObject } from '../enrich/schema';
-import { complete, type CompletionOptions, type CompletionResult } from '../enrich/transport';
+import { complete, formatCost, type CompletionOptions, type CompletionResult } from '../enrich/transport';
 import { buildVerifySystemPrompt, buildVerifyUserPrompt, VERIFY_PROMPT_VERSION } from './prompt';
 import { validateVerdict, VERIFY_JSON_SCHEMA } from './schema';
 
@@ -63,7 +63,7 @@ async function checkStory(
     const completion = await completer(
       buildVerifySystemPrompt(),
       buildVerifyUserPrompt(story, sources, deps.now ?? new Date()),
-      { schema: VERIFY_JSON_SCHEMA, webSearch: true, effort: 'medium', timeoutMs: VERIFY_TIMEOUT_MS },
+      { schema: VERIFY_JSON_SCHEMA, webSearch: true, effort: env.llmTransport === 'codex' ? 'low' : 'medium', timeoutMs: VERIFY_TIMEOUT_MS },
     );
     costUsd = completion.costUsd ?? 0;
 
@@ -145,7 +145,7 @@ export async function verifyStories(
     .join(', ');
   console.log(
     `verify ${lane}: ${checked} of ${due.length} checked${summary ? ` (${summary})` : ''}` +
-      `${failed > 0 ? `, ${failed} failed` : ''} | $${costUsd.toFixed(4)}`,
+      `${failed > 0 ? `, ${failed} failed` : ''} | ${formatCost(costUsd)}`,
   );
 
   // A story whose re-check failed loses its old verdict here rather than keeping

@@ -65,7 +65,7 @@ async function main(): Promise<void> {
     : await getStoriesWithoutGlossary(minScore, max);
 
   console.log(
-    `glossary-backfill — transport ${env.llmTransport}, model ${env.llmModel}, ` +
+    `glossary-backfill — transport ${env.llmTransport}, model ${env.modelLabel}, ` +
       `${stories.length} story(ies) ${upgrade ? 'with terms missing a full definition' : 'without a glossary'} ` +
       `at score >= ${minScore}`,
   );

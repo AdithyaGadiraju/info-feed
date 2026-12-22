@@ -1,4 +1,4 @@
-// prompt version: 15
+// prompt version: 16
 //
 // Bump the number above whenever the system prompt text below changes. ADR 0003
 // calls the prompt "the product": a version marker is what lets a run logged in
@@ -13,7 +13,7 @@ import type { TwitterUserSpec } from '../sources/types';
 import { followedAccount } from '../sources/followed';
 
 /** Mirrors the `prompt version` comment above; logged with every run so a story can be traced to its wording. */
-export const PROMPT_VERSION = 15;
+export const PROMPT_VERSION = 16;
 
 /** ADR 0003: bodies are capped so a 60-item batch has a bounded input cost. */
 export const MAX_BODY_CHARS = 2000;
@@ -72,16 +72,6 @@ ingested for that lane. Cluster the items into stories, write the summaries, and
 score them. The same event usually arrives several times — a blog post, its HN
 thread, a Reddit thread, a news write-up — and collapsing those into one story is
 the main job.
-
-THE LANES
-- ai: ${LANE_NOTES.ai}
-- ai_dev: ${LANE_NOTES.ai_dev}
-- ai_gamedev: ${LANE_NOTES.ai_gamedev}
-- events: ${LANE_NOTES.events}
-- markets: ${LANE_NOTES.markets}
-- betting: ${LANE_NOTES.betting}
-- gamedev: ${LANE_NOTES.gamedev}
-- games: ${LANE_NOTES.games}
 
 OUTPUT
 Return ONE JSON object and nothing else: no prose before or after it, no code

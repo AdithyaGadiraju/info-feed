@@ -14,6 +14,8 @@
  *
  * Cross-platform by construction: plain Node, no shell syntax, no native modules.
  */
+import { formatCost, formatUsage, startDigestUsage } from '../lib/enrich/transport';
+import { env } from '../lib/env';
 import { closeDb, dashboardUrl, isProjectPausedError } from '../lib/db/client';
 import { migrate } from '../lib/db/migrate';
 import { getLastDigestAt } from '../lib/db/queries';
@@ -154,7 +156,11 @@ async function prepare(
     const prepared = await prepareLane(lane);
     out.checked = prepared.checked;
     out.costUsd += prepared.costUsd;
-    return { out, stories: prepared.stories };
+    // A check skipped after quota exhaustion must remain eligible next time.
+    const stories = env.llmTransport === 'codex' && prepared.failed > 0
+      ? prepared.stories.filter(story => story.verification !== null)
+      : prepared.stories;
+    return { out, stories };
   } catch (err) {
     out.error = err instanceof Error ? err.message : String(err);
     return { out, stories: null };
@@ -185,9 +191,10 @@ async function main(): Promise<void> {
     ? new Date(Date.now() - sinceHours * 3600_000)
     : new Date((await getLastDigestAt(MAX_SINCE_HOURS)).getTime() - SINCE_OVERLAP_MS);
 
+  const usage = env.llmTransport === 'codex' ? startDigestUsage() : undefined;
   const startedAt = new Date();
   console.log(
-    `info-feed digest · ${lanes.join(', ')} · since ${since.toISOString()} · model ${process.env.LLM_MODEL ?? 'claude-sonnet-5'}`,
+    `info-feed digest · ${lanes.join(', ')} · since ${since.toISOString()} · model ${env.modelLabel}`,
   );
 
   // Every lane starts now; the loop below only decides the order they are logged in.
@@ -202,7 +209,7 @@ async function main(): Promise<void> {
     console.log(
       `  ${lane}: ${outcome.fetched} fetched, ${outcome.stored} stored, ${outcome.filtered} filtered, ` +
         `${outcome.created} new stories, ${outcome.updated} updated, ${outcome.checked} fact-checked, ` +
-        `$${outcome.costUsd.toFixed(4)} · ${status}`,
+        `${formatCost(outcome.costUsd)} · ${status}`,
     );
   }
 
@@ -217,7 +224,7 @@ async function main(): Promise<void> {
     if (explained.picked > 0) {
       console.log(
         `  products & tech: ${explained.written} of ${explained.picked} stories, ` +
-          `${explained.entries} entries, $${explained.costUsd.toFixed(4)}`,
+          `${explained.entries} entries, ${formatCost(explained.costUsd)}`,
       );
     }
   } catch (err) {
@@ -228,8 +235,13 @@ async function main(): Promise<void> {
   const totalDigested = outcomes.reduce((sum, o) => sum + o.digested, 0);
   console.log(
     `Done in ${((Date.now() - startedAt.getTime()) / 1000).toFixed(1)}s · ` +
-      `${totalDigested} stories digested · $${totalCost.toFixed(4)} of model usage`,
+      `${totalDigested} stories digested · ${formatCost(totalCost)}`,
   );
+
+  if (usage) {
+    console.log(`Codex: ${usage.calls} calls attempted | ${formatUsage(usage.tokens)}`);
+    if (usage.stopReason) console.warn(`${usage.stopReason}. Digest incomplete.`);
+  }
 
   // Only a total failure is worth a non-zero exit. One dead lane is normal.
   if (failed.length === lanes.length) {

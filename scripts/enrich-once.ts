@@ -47,7 +47,7 @@ async function main(): Promise<void> {
   const { lanes, max } = parseArgs(process.argv.slice(2));
 
   console.log(
-    `enrich:once — transport ${env.llmTransport}, model ${env.llmModel}, max ${max} item(s) per lane`,
+    `enrich:once — transport ${env.llmTransport}, model ${env.modelLabel}, max ${max} item(s) per lane`,
   );
 
   const usage: TokenUsage[] = [];

@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   const since = days === null ? null : new Date(Date.now() - days * 86_400_000);
 
   console.log(
-    `products-backfill — transport ${env.llmTransport}, model ${env.llmModel}, ` +
+    `products-backfill — transport ${env.llmTransport}, model ${env.modelLabel}, ` +
       `up to ${max} story(ies) at score >= ${minScore}${days === null ? '' : ` from the last ${days} day(s)`}`,
   );
 

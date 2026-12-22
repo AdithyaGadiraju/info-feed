@@ -7,7 +7,7 @@ import { FEED_TIME_ZONE } from './feed/time';
 
 loadDotenv({ quiet: true });
 
-export type LlmTransport = 'cli' | 'api';
+export type LlmTransport = 'cli' | 'codex' | 'api';
 
 function str(name: string, fallback?: string): string {
   const v = process.env[name]?.trim();
@@ -43,7 +43,24 @@ export const env = {
     return opt('FEED_PASS');
   },
   get llmTransport(): LlmTransport {
-    return str('LLM_TRANSPORT', 'cli') === 'api' ? 'api' : 'cli';
+    const transport = str('LLM_TRANSPORT', 'cli');
+    if (transport === 'cli' || transport === 'api' || transport === 'codex') return transport;
+    throw new Error('LLM_TRANSPORT must be cli, codex or api');
+  },
+  get codexModel(): string {
+    return str('CODEX_MODEL', 'gpt-6.2-sol');
+  },
+  get codexDigestMaxCalls(): number {
+    const raw = opt('CODEX_DIGEST_MAX_CALLS');
+    if (!raw) return Infinity;
+    const limit = Number(raw);
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw new Error('CODEX_DIGEST_MAX_CALLS must be a positive integer or blank');
+    }
+    return limit;
+  },
+  get modelLabel(): string {
+    return env.llmTransport === 'codex' ? env.codexModel : env.llmModel;
   },
   /** Exact model id. Never append a date suffix (ADR 0003). */
   get llmModel(): string {
@@ -53,7 +70,7 @@ export const env = {
     return opt('ANTHROPIC_API_KEY');
   },
   /**
-   * Hard ceiling on what one model call may spend, passed to the CLI as
+   * Hard ceiling on what one model call may spend, passed to the Claude CLI as
    * `--max-budget-usd`. A runaway response is the only way a single call can cost
    * real money: 60 items each needing a 300-word detail summary is a legitimate
    * 24k-token answer, and nothing else bounds it. The worst call in the first real
@@ -67,7 +84,7 @@ export const env = {
    * How many model calls may be in flight at once, enrichment and fact-checks
    * together. Every lane's enrichment overlaps in `npm run digest` and each digest
    * story gets its own fact-check call, so without a cap a full run would start
-   * around fifty `claude` processes at the same moment.
+   * around fifty CLI processes at the same moment.
    */
   get llmConcurrency(): number {
     return Math.max(1, Math.floor(num('LLM_CONCURRENCY', 8)));

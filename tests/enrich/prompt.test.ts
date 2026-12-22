@@ -51,6 +51,12 @@ function story(over: Partial<Story> = {}): Story {
 describe('buildSystemPrompt', () => {
   const system = buildSystemPrompt();
 
+  it('sends lane descriptions once, in the batch header', () => {
+    const prompt = system + buildUserPrompt('ai_dev', [], []);
+    expect(prompt.match(/- ai_dev: making a developer/g)).toHaveLength(1);
+    expect(prompt).not.toContain('- betting:');
+  });
+
   it('is byte-stable across calls, so the prompt cache can hit', () => {
     expect(buildSystemPrompt()).toBe(system);
     expect(buildSystemPrompt()).toBe(buildSystemPrompt());
