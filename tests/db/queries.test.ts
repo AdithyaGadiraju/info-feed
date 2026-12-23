@@ -5,6 +5,9 @@ import {
   applyAssignments,
   countPendingItems,
   getFeedPage,
+  getDigestStories,
+  getStoriesWithoutProducts,
+  getStorySources,
   getOpenStories,
   getPendingItems,
   getStoryWithItems,
@@ -282,8 +285,10 @@ describe.skipIf(!hasDb)('db queries round trip', () => {
     const farId = await idOf('__test_queries__ remind far');
     const freshId = await idOf('__test_queries__ remind new');
 
+    await setVerification(soonId, { verdict: 'confirmed', note: 'Deadline published.', sources: [] });
     const first = await remindUpcomingEvents();
     expect(first).toContain(soonId);
+    expect((await getStoryWithItems(soonId))?.verification?.stale).toBe(false);
     // Too far away, and first seen under two days ago.
     expect(first).not.toContain(farId);
     expect(first).not.toContain(freshId);
@@ -307,6 +312,7 @@ describe.skipIf(!hasDb)('db queries round trip', () => {
     expect((moved.event as EventFacts).deadline).toBe(day(3));
     expect(moved.event_reminded_at).toBeNull();
     expect(await remindUpcomingEvents()).toContain(soonId);
+    expect((await getStoryWithItems(soonId))?.verification?.stale).toBe(true);
   });
 
   it('counts an attach-only assignment as extended, and a revision as updated', async () => {
@@ -533,6 +539,31 @@ describe.skipIf(!hasDb)('db queries round trip', () => {
     expect((await getStoryWithItems(storyId))?.doneAt).toBeNull();
 
     expect((await setStoryDone(storyId, false))?.doneAt).toBeNull();
+  });
+
+  it('keeps checks across duplicates but reopens a claim on a denial and rejects stale writes', async () => {
+    const sql = db();
+    const [row] = await sql`
+      INSERT INTO stories (lane, title, summary_short, score)
+      VALUES ('ai', '__test_queries__ evidence', 'A release.', 5) RETURNING id::int AS id
+    `;
+    const storyId = Number(row.id);
+    const { inserted } = await upsertItems(['Original.', 'Original.', 'The author denies this.']
+      .map((body, i) => item('evidence-' + i, { title: 'Announcement', body })));
+    const attach = (index: number) => applyAssignments('ai', {
+      assignments: [{ storyId, itemIds: [inserted[index].id] }], dropped: [],
+    });
+    await attach(0);
+    const value = { verdict: 'confirmed' as const, method: 'source' as const, note: 'Release notes.', sources: [] };
+    await setVerification(storyId, value);
+    await attach(1);
+    const duplicate = await getStoryWithItems(storyId);
+    expect(duplicate?.verification).toMatchObject({ method: 'source', stale: false });
+    expect((await getStorySources([storyId])).get(storyId)?.[0].body).toBe('Original.');
+    expect((await getStoriesWithoutProducts(5, 10)).find(s => s.id === storyId)?.verification?.stale).toBe(false);
+    await attach(2);
+    expect((await getDigestStories('ai')).find(s => s.id === storyId)?.verification?.stale).toBe(true);
+    await expect(setVerification(storyId, value, duplicate!.updatedAt)).rejects.toThrow('changed');
   });
 
   it('returns a done story to the feed when a verdict settles its claim', async () => {

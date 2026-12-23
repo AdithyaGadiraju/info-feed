@@ -2,7 +2,7 @@
  * The database contract. Every other module in info-feed reads and writes through
  * these functions; nothing else writes raw SQL (ADR 0001 Implementation surface).
  *
- * Ids are cast to `int` in every select list because `postgres.js` returns bigint
+ * Ids are converted to numbers in SQL or the row mapper because `postgres.js` returns bigint
  * columns as strings by default and a personal feed will never exceed 2^31 rows.
  */
 import type { Row, Sql } from 'postgres';
@@ -88,6 +88,8 @@ function toVerification(r: Row): Verification | null {
   if (!isVerdict(r.verdict) || !r.verified_at) return null;
   return {
     verdict: r.verdict,
+    method: r.verification_method as Verification['method'] ?? undefined,
+    stale: (r.verified_at as Date) < ((r.evidence_updated_at ?? r.updated_at) as Date),
     note: (r.verdict_note as string | null) ?? '',
     sources: Array.isArray(r.verdict_sources) ? (r.verdict_sources as VerificationSource[]) : [],
     checkedAt: r.verified_at as Date,
@@ -379,6 +381,19 @@ export async function applyAssignments(lane: Lane, result: EnrichResult): Promis
         if (a.updatedGlossary !== undefined) sets.push('glossary');
         if (a.updatedEvent !== undefined) sets.push('event');
 
+        // A new URL alone is not new evidence if the item repeats the exact
+        // same text. With no body, require a matching URL as well.
+        const evidenceTime = tx`CASE WHEN verified_at IS NULL OR
+          ${a.updatedShort !== undefined || a.updatedDetail !== undefined || a.updatedEvent !== undefined}
+          OR EXISTS (
+            SELECT 1 FROM items incoming
+            WHERE incoming.id = ANY(${tx.array(a.itemIds)}::bigint[])
+              AND NOT EXISTS (
+                SELECT 1 FROM items prev WHERE prev.story_id = stories.id
+                  AND prev.title = incoming.title AND prev.body IS NOT DISTINCT FROM incoming.body
+                  AND (length(trim(incoming.body)) > 0 OR prev.url = incoming.url)
+              )
+          ) THEN date_trunc('milliseconds', now()) ELSE COALESCE(evidence_updated_at, updated_at) END`;
         if (sets.length > 0) {
           const res = await tx`
             UPDATE stories SET
@@ -395,6 +410,7 @@ export async function applyAssignments(lane: Lane, result: EnrichResult): Promis
               event          = CASE WHEN ${a.updatedEvent !== undefined} AND lane = 'events'
                                     THEN ${tx.json((a.updatedEvent ?? null) as never)} ELSE event END,
               updated_at     = date_trunc('milliseconds', now()),
+              evidence_updated_at = ${evidenceTime},
               -- New definitions for the same words are not a new story to read.
               done_at        = CASE WHEN ${a.updatedShort !== undefined || a.updatedDetail !== undefined || a.updatedScore !== undefined}
                                     THEN NULL ELSE done_at END
@@ -403,7 +419,8 @@ export async function applyAssignments(lane: Lane, result: EnrichResult): Promis
           out.updated += res.count;
         } else if (a.itemIds.length > 0) {
           // New sources on an unchanged story still count as movement.
-          const res = await tx`UPDATE stories SET updated_at = date_trunc('milliseconds', now()) WHERE id = ${storyId}`;
+          const res = await tx`UPDATE stories SET updated_at = date_trunc('milliseconds', now()),
+            evidence_updated_at = ${evidenceTime} WHERE id = ${storyId}`;
           out.extended += res.count;
         }
       }
@@ -442,7 +459,7 @@ export async function getDigestStories(
   const rows = await sql`
     SELECT id::int AS id, lane, title, summary_short, summary_detail, score, glossary, products, event,
            first_seen_at, updated_at, digested_at, done_at,
-           verdict, verdict_note, verdict_sources, verified_at,
+           verdict, verdict_note, verdict_sources, verified_at, verification_method, evidence_updated_at,
            (SELECT i.url FROM items i WHERE i.story_id = stories.id
              ORDER BY ${bestLinkFirst(sql)} LIMIT 1) AS primary_url
     FROM stories
@@ -470,7 +487,8 @@ export async function remindUpcomingEvents(days = EVENT_REMINDER_DAYS): Promise<
   const sql = db();
   const rows = await sql`
     UPDATE stories
-    SET updated_at = date_trunc('milliseconds', now()), done_at = NULL, event_reminded_at = now()
+    SET evidence_updated_at = COALESCE(evidence_updated_at, updated_at),
+        updated_at = date_trunc('milliseconds', now()), done_at = NULL, event_reminded_at = now()
     WHERE lane = 'events' AND score >= 3 AND event_reminded_at IS NULL
       AND first_seen_at < now() - interval '2 days'
       AND COALESCE(${eventDay(sql, 'deadline')}, ${eventDay(sql, 'starts')})
@@ -518,7 +536,7 @@ export async function getStorySources(storyIds: number[]): Promise<Map<number, S
   if (storyIds.length === 0) return out;
   const sql = db();
   const rows = await sql`
-    SELECT i.story_id::int AS story_id, i.source, i.url, i.title, i.published_at
+    SELECT i.story_id::int AS story_id, i.source, i.url, i.title, i.published_at, left(i.body, 2000) AS body
     FROM items i
     WHERE i.story_id = ANY(${sql.array(storyIds)}::bigint[])
     ORDER BY i.story_id, ${bestLinkFirst(sql)}
@@ -529,6 +547,7 @@ export async function getStorySources(storyIds: number[]): Promise<Map<number, S
     if (list.length >= MAX_SOURCES_PER_STORY) continue;
     list.push({
       source: r.source as string,
+      body: r.body as string | null,
       url: r.url as string,
       title: r.title as string,
       publishedAt: r.published_at as Date,
@@ -551,19 +570,23 @@ export async function getStorySources(storyIds: number[]): Promise<Map<number, S
 export async function setVerification(
   storyId: number,
   v: Omit<Verification, 'checkedAt'>,
+  expectedUpdate?: Date,
 ): Promise<Verification> {
   const sql = db();
   const [row] = await sql`
     UPDATE stories
     SET verdict = ${v.verdict}, verdict_note = ${v.note},
         verdict_sources = ${sql.json(v.sources as never)}, verified_at = now(),
+        verification_method = ${v.method ?? null},
         -- The right-hand side reads the row as it was, so verdict is the old one.
         done_at = CASE WHEN (${v.verdict === 'confirmed'} AND verdict IN ('unconfirmed', 'disputed'))
                          OR (${v.verdict === 'false'} AND verdict IS DISTINCT FROM 'false')
                        THEN NULL ELSE done_at END
     WHERE id = ${storyId}
+      ${expectedUpdate ? sql`AND updated_at = ${expectedUpdate}` : sql``}
     RETURNING verified_at
   `;
+  if (!row) throw new Error('Story changed during verification');
   return { ...v, checkedAt: (row?.verified_at as Date | undefined) ?? new Date() };
 }
 
@@ -651,10 +674,9 @@ export async function getFeedPage(opts: {
              ) AS lane_rn
       FROM tiered t
     )
-    SELECT s.id::int AS id, s.lane, s.title, s.summary_short, s.summary_detail, s.score, s.glossary, s.products, s.event,
-           s.first_seen_at, s.updated_at, s.digested_at, s.done_at,
-           s.verdict, s.verdict_note, s.verdict_sources, s.verified_at,
-           s.pick, to_char(s.feed_day, 'YYYY-MM-DD') AS feed_day, s.tier::int AS tier,
+    -- Web deployments can precede the digest migration. The mapper reads
+    -- optional verification columns when present and exposes only feed fields.
+    SELECT s.*, to_char(s.feed_day, 'YYYY-MM-DD') AS cursor_day,
            cnt.item_count, cnt.primary_url
     FROM ranked s
     LEFT JOIN LATERAL (
@@ -701,7 +723,7 @@ export async function getFeedPage(opts: {
   const nextCursor =
     rows.length > limit && last && lastRow
       ? {
-          day: lastRow.feed_day as string,
+          day: lastRow.cursor_day as string,
           tier: Number(lastRow.tier),
           updatedAt: last.updatedAt.toISOString(),
           id: last.id,
@@ -794,7 +816,8 @@ export async function getStoriesWithoutProducts(
   const sql = db();
   const rows = await sql`
     SELECT id::int AS id, lane, title, summary_short, summary_detail, score, glossary,
-           first_seen_at, updated_at, digested_at
+           first_seen_at, updated_at, digested_at, verdict, verdict_note, verdict_sources,
+           verified_at, verification_method, evidence_updated_at
     FROM stories
     WHERE products IS NULL AND score >= ${minScore}
       ${since ? sql`AND first_seen_at >= ${since}` : sql``}
@@ -822,9 +845,7 @@ export async function setProducts(entries: Array<{ id: number; products: Product
 export async function getStoryWithItems(id: number): Promise<StoryWithItems | null> {
   const sql = db();
   const [row] = await sql`
-    SELECT id::int AS id, lane, title, summary_short, summary_detail, score, glossary, products, event,
-           first_seen_at, updated_at, digested_at, done_at,
-           verdict, verdict_note, verdict_sources, verified_at,
+    SELECT stories.*,
            (SELECT i.url FROM items i WHERE i.story_id = stories.id
              ORDER BY ${bestLinkFirst(sql)} LIMIT 1) AS primary_url,
            (SELECT count(*)::int FROM items i WHERE i.story_id = stories.id) AS item_count

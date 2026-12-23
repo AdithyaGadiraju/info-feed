@@ -70,12 +70,16 @@ export class CliTimeoutError extends Error {
   }
 }
 
+type CompletionStage = 'verify' | 'explain' | 'enrich';
+
 export interface CompletionOptions {
   /** JSON Schema the answer must match. Defaults to the enrichment schema. */
   schema?: object;
   /** Let the model search and read the web before it answers. */
   webSearch?: boolean;
   effort?: 'low' | 'medium' | 'high';
+  /** Stage used for Codex digest usage accounting. Defaults to enrich. */
+  stage?: CompletionStage;
   /** CLI only: how long the child may run before it is killed. */
   timeoutMs?: number;
 }
@@ -110,17 +114,25 @@ export class DigestLimitError extends Error {}
 export class DigestUsage {
   calls = 0;
   tokens = EMPTY_USAGE;
+  readonly byStage: Record<CompletionStage, { calls: number; tokens: TokenUsage }> = {
+    verify: { calls: 0, tokens: EMPTY_USAGE },
+    explain: { calls: 0, tokens: EMPTY_USAGE },
+    enrich: { calls: 0, tokens: EMPTY_USAGE },
+  };
   stopReason?: string;
 
   constructor(private readonly maxCalls = Infinity) {}
 
-  async run(call: () => Promise<CompletionResult>): Promise<CompletionResult> {
+  async run(call: () => Promise<CompletionResult>, stage: CompletionStage = 'enrich'): Promise<CompletionResult> {
     if (this.calls >= this.maxCalls) this.stopReason ??= 'Codex digest call cap reached';
     if (this.stopReason) throw new DigestLimitError(this.stopReason);
+    const stageUsage = this.byStage[stage];
     this.calls++;
+    stageUsage.calls++;
     try {
       const result = await call();
       this.tokens = addUsage(this.tokens, result.usage);
+      stageUsage.tokens = addUsage(stageUsage.tokens, result.usage);
       return result;
     } catch (err) {
       if (err instanceof Error && /hit your usage limit|usage_limit_reached/i.test(err.message)) {
@@ -149,7 +161,7 @@ export function complete(
       case 'api': return completeViaApi(system, user, opts);
       case 'codex': {
         const call = () => runCodex(system, user, opts, runCli);
-        return digestUsage ? digestUsage.run(call) : call();
+        return digestUsage ? digestUsage.run(call, opts.stage) : call();
       }
       case 'cli': return completeViaCli(system, user, opts);
     }

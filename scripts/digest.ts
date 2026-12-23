@@ -156,11 +156,7 @@ async function prepare(
     const prepared = await prepareLane(lane);
     out.checked = prepared.checked;
     out.costUsd += prepared.costUsd;
-    // A check skipped after quota exhaustion must remain eligible next time.
-    const stories = env.llmTransport === 'codex' && prepared.failed > 0
-      ? prepared.stories.filter(story => story.verification !== null)
-      : prepared.stories;
-    return { out, stories };
+    return { out, stories: prepared.stories };
   } catch (err) {
     out.error = err instanceof Error ? err.message : String(err);
     return { out, stories: null };
@@ -240,6 +236,9 @@ async function main(): Promise<void> {
 
   if (usage) {
     console.log(`Codex: ${usage.calls} calls attempted | ${formatUsage(usage.tokens)}`);
+    for (const [stage, { calls, tokens }] of Object.entries(usage.byStage)) {
+      console.log(`  ${stage}: ${calls} calls attempted | ${formatUsage(tokens)}`);
+    }
     if (usage.stopReason) console.warn(`${usage.stopReason}. Digest incomplete.`);
   }
 

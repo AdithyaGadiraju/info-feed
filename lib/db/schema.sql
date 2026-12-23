@@ -103,6 +103,9 @@ ALTER TABLE stories ADD COLUMN IF NOT EXISTS verdict         text;
 ALTER TABLE stories ADD COLUMN IF NOT EXISTS verdict_note    text;
 ALTER TABLE stories ADD COLUMN IF NOT EXISTS verdict_sources jsonb;
 ALTER TABLE stories ADD COLUMN IF NOT EXISTS verified_at     timestamptz;
+-- NULL evidence_updated_at falls back to updated_at for older rows.
+ALTER TABLE stories ADD COLUMN IF NOT EXISTS evidence_updated_at timestamptz;
+ALTER TABLE stories ADD COLUMN IF NOT EXISTS verification_method text;
 
 -- Definitions of the jargon in a story's summaries (lib/enrich), a JSON array of
 -- {term, definition, full}. NULL means never generated: stories from before the

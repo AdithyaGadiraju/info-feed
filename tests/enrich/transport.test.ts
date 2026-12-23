@@ -33,15 +33,21 @@ it('still routes cli to Claude and reads its response envelope and price', async
 
 it('counts completed tokens and stops queued calls after a quota error', async () => {
   const usage = new DigestUsage();
+  const completed = { ...EMPTY_USAGE, inputTokens: 10, outputTokens: 5, cacheReadTokens: 7 };
   const call = vi.fn().mockResolvedValueOnce({
-    text: '{}', usage: { ...EMPTY_USAGE, inputTokens: 10, outputTokens: 5 },
+    text: '{}', usage: completed,
   }).mockRejectedValueOnce(new Error('You’ve hit your usage limit.'));
   await usage.run(call);
-  await expect(usage.run(call)).rejects.toBeInstanceOf(DigestLimitError);
-  await expect(usage.run(call)).rejects.toBeInstanceOf(DigestLimitError);
+  await expect(usage.run(call, 'verify')).rejects.toBeInstanceOf(DigestLimitError);
+  await expect(usage.run(call, 'explain')).rejects.toBeInstanceOf(DigestLimitError);
   expect(call).toHaveBeenCalledTimes(2);
   expect(usage.calls).toBe(2);
-  expect(usage.tokens).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+  expect(usage.tokens).toEqual(completed);
+  expect(usage.byStage).toEqual({
+    enrich: { calls: 1, tokens: completed },
+    verify: { calls: 1, tokens: EMPTY_USAGE },
+    explain: { calls: 0, tokens: EMPTY_USAGE },
+  });
 });
 
 it('does not confuse transient failures with quota exhaustion', async () => {
@@ -50,11 +56,21 @@ it('does not confuse transient failures with quota exhaustion', async () => {
   expect(usage.stopReason).toBeUndefined();
 });
 
-it('reserves slots before parallel calls start', async () => {
-  const usage = new DigestUsage(2);
-  const call = vi.fn().mockResolvedValue({ text: '{}', usage: EMPTY_USAGE });
-  const results = await Promise.allSettled([usage.run(call), usage.run(call), usage.run(call)]);
-  expect(results.map(r => r.status)).toEqual(['fulfilled', 'fulfilled', 'rejected']);
-  expect(call).toHaveBeenCalledTimes(2);
+it('reserves slots before parallel calls start and adds tokens by stage', async () => {
+  const usage = new DigestUsage(3);
+  const call = vi.fn().mockResolvedValue({
+    text: '{}', usage: { ...EMPTY_USAGE, inputTokens: 10, outputTokens: 5, cacheReadTokens: 7 },
+  });
+  const results = await Promise.allSettled([
+    usage.run(call, 'verify'), usage.run(call, 'explain'), usage.run(call, 'verify'), usage.run(call),
+  ]);
+  expect(results.map(r => r.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled', 'rejected']);
+  expect(call).toHaveBeenCalledTimes(3);
   expect(usage.stopReason).toMatch(/cap/);
+  expect(usage.tokens).toEqual({ ...EMPTY_USAGE, inputTokens: 30, outputTokens: 15, cacheReadTokens: 21 });
+  expect(usage.byStage).toEqual({
+    verify: { calls: 2, tokens: { ...EMPTY_USAGE, inputTokens: 20, outputTokens: 10, cacheReadTokens: 14 } },
+    explain: { calls: 1, tokens: { ...EMPTY_USAGE, inputTokens: 10, outputTokens: 5, cacheReadTokens: 7 } },
+    enrich: { calls: 0, tokens: EMPTY_USAGE },
+  });
 });

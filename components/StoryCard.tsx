@@ -124,23 +124,42 @@ const VERDICT_STYLE: Record<Verdict, { tag: string; callout: string; icon: IconN
   false: { tag: 'tag-red', callout: 'callout-error', icon: 'x' },
 };
 
+const VERIFICATION_METHOD_DISPLAY: Record<NonNullable<Verification['method']>, { label: string; detail: string }> = {
+  source: { label: 'Source-backed', detail: 'Based on sources already attached to this story.' },
+  web: {
+    label: 'Web-checked',
+    detail: 'Checked against pages found in a web search. Those pages may repeat the original announcement or report.',
+  },
+  independent: {
+    label: 'Independently verified',
+    detail: 'Checked against evidence independent of the original announcement or report.',
+  },
+};
+
+function confirmedMethod(verification: Verification) {
+  return verification.verdict === 'confirmed' && verification.method
+    ? VERIFICATION_METHOD_DISPLAY[verification.method]
+    : undefined;
+}
+
 /**
- * A verdict is about the story as it stood when it was checked. Once the story
- * has changed since, the verdict is shown muted and says so, until the next digest
- * re-checks it.
+ * Show the verdict muted when the check belongs to an earlier revision.
+ * Older checks have only timestamps to compare.
  */
 function isOutdated(story: { updatedAt: Date; verification: Verification | null }): boolean {
-  return story.verification !== null && story.verification.checkedAt < story.updatedAt;
+  const { verification, updatedAt } = story;
+  return verification !== null && (verification.stale ?? (verification.checkedAt < updatedAt));
 }
 
 function VerdictBadge({ verification, outdated }: { verification: Verification; outdated: boolean }) {
-  const label = VERDICT_LABELS[verification.verdict];
+  const method = confirmedMethod(verification);
+  const label = method?.label ?? VERDICT_LABELS[verification.verdict];
   const style = VERDICT_STYLE[verification.verdict];
   // An outdated verdict drops its colour and says so in words.
   return (
     <span
       className={`tag ${outdated ? '' : style.tag}`}
-      title={outdated ? `${label} when checked, before the story last changed` : `Fact-check: ${label}`}
+      title={outdated ? `${label} for an earlier version of this story` : method?.detail ?? `Fact-check: ${label}`}
     >
       <Icon name={outdated ? 'clock' : style.icon} size={14} />
       {label}
@@ -166,18 +185,20 @@ function DoneTag({ doneAt }: { doneAt: Date }) {
 
 function FactCheck({ verification, outdated }: { verification: Verification; outdated: boolean }) {
   const style = VERDICT_STYLE[verification.verdict];
+  const method = confirmedMethod(verification);
   return (
     <div className={`callout ${outdated ? '' : style.callout} mb-5`}>
       <Icon name={outdated ? 'clock' : style.icon} size={18} />
       <div className="flex min-w-0 flex-col gap-1.5">
         <p className="callout-title">
-          Fact-check: {VERDICT_LABELS[verification.verdict]}
+          {method?.label ?? `Fact-check: ${VERDICT_LABELS[verification.verdict]}`}
           {outdated ? ', outdated' : ''}
           <span className="subtle small font-normal">
             {' '}
             · checked <span suppressHydrationWarning>{relativeTime(verification.checkedAt)}</span>
           </span>
         </p>
+        {method ? <p className="subtle small">{method.detail}</p> : null}
         <p>{verification.note}</p>
         {verification.sources.length > 0 ? (
           <ul className="small flex flex-col gap-0.5">

@@ -62,6 +62,16 @@ describe('buildSystemPrompt', () => {
     expect(buildSystemPrompt()).toBe(buildSystemPrompt());
   });
 
+  it('applies the generator exception across AI sources without adding it to unrelated lanes', () => {
+    for (const lane of ['ai', 'ai_dev', 'ai_gamedev'] as const) {
+      const prompt = buildUserPrompt(lane, [], []);
+      expect(prompt).toContain('text-to-3D and image-to-3D model generators, drop');
+      expect(prompt).toContain('advantage over Tripo or Meshy or a useful capability missing from both');
+      expect(prompt).toContain('State the supported difference in summaryShort');
+    }
+    expect(buildUserPrompt('markets', [], [])).not.toContain('Tripo');
+  });
+
   it('carries no timestamp or other per-run content', () => {
     expect(system).not.toMatch(/20\d\d-\d\d-\d\d/);
   });

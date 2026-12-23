@@ -31,6 +31,37 @@ export const VERIFY_JSON_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+function batchSchema(fields: Record<string, object>) {
+  const properties = { id: { type: 'integer' }, ...fields };
+  return {
+    type: 'object', additionalProperties: false, required: ['results'],
+    properties: {
+      results: {
+        type: 'array', items: {
+          type: 'object', properties, required: Object.keys(properties), additionalProperties: false,
+        },
+      },
+    },
+  };
+}
+
+export const WEB_BATCH_SCHEMA = batchSchema({ ...VERIFY_JSON_SCHEMA.properties, independent: { type: 'boolean' } });
+export const SOURCE_BATCH_SCHEMA = batchSchema({ quote: { type: 'string' }, note: { type: 'string' } });
+
+/** Reject duplicate IDs even if one of the two answers looks valid. */
+export function batchAnswers(parsed: unknown): Map<number, Record<string, unknown>> {
+  const rows = (parsed as { results?: unknown } | null)?.results;
+  const seen = new Set<number>();
+  const answers = new Map<number, Record<string, unknown>>();
+  if (Array.isArray(rows)) for (const row of rows) {
+    if (!Number.isSafeInteger(row?.id)) continue;
+    if (seen.has(row.id)) answers.delete(row.id);
+    else answers.set(row.id, row);
+    seen.add(row.id);
+  }
+  return answers;
+}
+
 export type VerdictResult =
   | { ok: true; value: Omit<Verification, 'checkedAt'> }
   | { ok: false; error: string };

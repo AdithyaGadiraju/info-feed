@@ -118,6 +118,15 @@ describe('digestLane', () => {
     expect(mockQueries.recordDigest).toHaveBeenCalledWith('ai', [5]);
   });
 
+  it('leaves failed batch members eligible for another digest', async () => {
+    const checked = story({ id: 8, verification: { verdict: 'confirmed', note: 'Release.', sources: [], checkedAt: new Date() } });
+    const stories = [story({ id: 7 }), checked];
+    mockQueries.getDigestStories.mockResolvedValue(stories);
+    const verifier = vi.fn().mockResolvedValue({ stories, checked: 1, failed: 1, costUsd: 0 });
+    expect(await digestLane('ai', { verifier })).toEqual({ digested: 1 });
+    expect(mockQueries.recordDigest).toHaveBeenCalledWith('ai', [8]);
+  });
+
   it('marks prepared stories without selecting or checking again', async () => {
     const verifier = vi.fn();
 

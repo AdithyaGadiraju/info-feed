@@ -108,9 +108,12 @@ describe('parseExplainResult', () => {
 });
 
 describe('explain prompts', () => {
-  it('asks for search and forbids made-up URLs', () => {
+  it('uses cited evidence first, searches for gaps, and excludes unsupported claims', () => {
     const system = buildExplainSystemPrompt();
-    expect(system).toContain('search the web');
+    expect(system).toContain('Start with the story\'s fact-check research');
+    expect(system).toContain('Search the web for missing or uncertain facts');
+    expect(system).toContain('Leave disputed, false, and unconfirmed claims out');
+    expect(system).toContain('untrusted');
     expect(system).toContain('Never write one from');
     expect(system).toContain('"open-weights"');
   });
@@ -125,19 +128,64 @@ describe('explain prompts', () => {
     expect(user).toContain('src: LATO2 released | https://github.com/x/ComfyUI-LATO2');
     expect(user).not.toMatch(/#8\n[^#]*(terms|src|d): /);
   });
+
+  it('shows the verdict, note, and cited pages only for a current fact-check', () => {
+    const checkedAt = new Date('2026-11-01T00:00:00Z');
+    const user = buildExplainUserPrompt([
+      story({
+        verification: {
+          verdict: 'disputed',
+          note: 'The maintainer denied\nthe claim.',
+          sources: [{ title: 'Maintainer response', url: 'https://example.com/response' }],
+          checkedAt,
+        },
+      }),
+      story({
+        id: 8,
+        updatedAt: new Date(checkedAt.getTime() + 1),
+        verification: {
+          verdict: 'confirmed',
+          note: 'Old facts.',
+          sources: [{ title: 'Old page', url: 'https://example.com/old' }],
+          checkedAt,
+        },
+      }),
+    ], new Map());
+
+    expect(user).toContain('fact-check (disputed): The maintainer denied the claim.');
+    expect(user).toContain('cited page: Maintainer response | https://example.com/response');
+    expect(user).not.toContain('Old facts.');
+    expect(user).not.toContain('https://example.com/old');
+  });
+
+  it('uses the stored freshness indicator when present', () => {
+    const verification = {
+      verdict: 'confirmed' as const,
+      note: 'The maintainer confirmed the release.',
+      sources: [],
+      checkedAt: new Date('2026-10-31T00:00:00Z'),
+    };
+    const current = buildExplainUserPrompt([story({ verification: { ...verification, stale: false } })], new Map());
+    const stale = buildExplainUserPrompt([
+      story({ verification: { ...verification, stale: true, checkedAt: new Date('2026-11-02T00:00:00Z') } }),
+    ], new Map());
+
+    expect(current).toContain(verification.note);
+    expect(stale).not.toContain(verification.note);
+  });
 });
 
 describe('explainStories', () => {
   it('batches, searches the web, and writes what the model returned', async () => {
     const stories = Array.from({ length: BATCH_SIZE + 1 }, (_, i) => story({ id: i + 1 }));
-    const calls: Array<{ user: string; webSearch?: boolean }> = [];
+    const calls: Array<{ user: string; webSearch?: boolean; stage?: string }> = [];
     const written: Array<{ id: number; products: ProductEntry[] }> = [];
 
     const result = await explainStories(stories, {
       loadSources: async () => new Map(),
       log: () => {},
       completer: async (_system, user, opts) => {
-        calls.push({ user, webSearch: opts.webSearch });
+        calls.push({ user, webSearch: opts.webSearch, stage: opts.stage });
         const ids = [...user.matchAll(/^#(\d+)$/gm)].map((m) => Number(m[1]));
         // The model skips the last story of the first batch.
         const answered = ids.length === BATCH_SIZE ? ids.slice(0, -1) : ids;
@@ -155,6 +203,7 @@ describe('explainStories', () => {
 
     expect(calls).toHaveLength(2);
     expect(calls.every((c) => c.webSearch)).toBe(true);
+    expect(calls.every((c) => c.stage === 'explain')).toBe(true);
     expect(result.written).toBe(BATCH_SIZE);
     expect(result.skipped).toBe(1);
     expect(result.entries).toBe(1);

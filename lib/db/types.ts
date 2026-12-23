@@ -136,6 +136,9 @@ export interface VerificationSource {
 }
 
 export interface Verification {
+  method?: 'source' | 'web' | 'independent';
+  /** Derived from evidence changes, excluding reminders and duplicate links. */
+  stale?: boolean;
   verdict: Verdict;
   /** One or two sentences: who confirmed or denied the claim, and what they said. */
   note: string;
@@ -254,7 +257,7 @@ export interface Story {
 }
 
 /** One item behind a story, as the fact-check prompt sees it. */
-export type StorySource = Pick<Item, 'source' | 'url' | 'title' | 'publishedAt'>;
+export type StorySource = Pick<Item, 'source' | 'url' | 'title' | 'publishedAt'> & { body?: string | null };
 
 /**
  * A story plus the link to the article behind it: the URL of the best item

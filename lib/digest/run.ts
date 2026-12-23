@@ -94,7 +94,12 @@ export async function prepareLane(lane: Lane, deps: DigestLaneDeps = {}): Promis
   if (lane === 'events') await remindEvents();
   const stories = await getDigestStories(lane, 4, digestLimit(lane));
   if (stories.length === 0) return { stories, checked: 0, failed: 0, costUsd: 0 };
-  return (deps.verifier ?? verifyStories)(lane, stories);
+  const result = await (deps.verifier ?? verifyStories)(lane, stories);
+  // Keep failed batch members eligible for the next run, in the worker too.
+  // With verification disabled failed is zero, so all picks still go through.
+  return result.failed
+    ? { ...result, stories: result.stories.filter(s => s.verification !== null) }
+    : result;
 }
 
 /**

@@ -1,27 +1,16 @@
-/**
- * The fact-check pass: one web-search model call per story, all of a lane's
- * stories at once.
- *
- * It runs on the stories a digest is about to post, never on the whole feed, so
- * the cost follows what is actually read. Nothing here can stop a digest: a check
- * that fails, times out or returns nonsense leaves its story unchecked, and the
- * story is posted marked as such.
- */
+/** Verify lane picks in bounded batches. A failed check never gets a verdict. */
 import { finishRun, getStorySources, setVerification, startRun } from '../db/queries';
 import type { Lane, StorySource, StoryWithLink, Verdict, Verification } from '../db/types';
 import { env } from '../env';
 import { extractJsonObject } from '../enrich/schema';
-import { complete, formatCost, type CompletionOptions, type CompletionResult } from '../enrich/transport';
-import { buildVerifySystemPrompt, buildVerifyUserPrompt, VERIFY_PROMPT_VERSION } from './prompt';
-import { validateVerdict, VERIFY_JSON_SCHEMA } from './schema';
+import { complete, formatCost, sumUsage, type CompletionOptions, type CompletionResult } from '../enrich/transport';
+import { buildVerifySystemPrompt, buildVerifyUserPrompt, SOURCE_PROMPT, VERIFY_PROMPT_VERSION } from './prompt';
+import { batchAnswers, SOURCE_BATCH_SCHEMA, WEB_BATCH_SCHEMA } from './schema';
+import { planCheck, sourceVerdict, webVerdict, type Check } from './policy';
 
-/**
- * Measured on the CLI transport on 2026-10-07: three checks run together took
- * 19s, 20s and 31s. The ceiling leaves room for a slow search, but stays under the
- * transport's five-minute default because a lane waits for its slowest check
- * before it posts.
- */
-const VERIFY_TIMEOUT_MS = 180_000;
+// Three full checks fit the API's eight-search tool budget with room to follow up.
+const WEB_BATCH_SIZE = 3;
+const SOURCE_BATCH_SIZE = 6;
 
 export interface VerifyResult {
   /** The input stories in the same order, each with its verdict filled in if it has one. */
@@ -43,47 +32,29 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/**
- * A verdict stands until the story changes. `updated_at` moves only when
- * enrichment attaches a new item or rewrites the summary, which is exactly when
- * the claim may have moved too: a denial arriving as a new item re-opens the check.
- */
 export function needsCheck(story: StoryWithLink): boolean {
-  return story.verification === null || story.verification.checkedAt < story.updatedAt;
+  const v = story.verification;
+  return !v || (v.stale ?? v.checkedAt < story.updatedAt);
 }
 
-async function checkStory(
-  story: StoryWithLink,
-  sources: StorySource[],
-  deps: VerifyDeps,
-): Promise<{ verification: Verification | null; costUsd: number }> {
-  const completer = deps.completer ?? complete;
-  let costUsd = 0;
-  try {
-    const completion = await completer(
-      buildVerifySystemPrompt(),
-      buildVerifyUserPrompt(story, sources, deps.now ?? new Date()),
-      { schema: VERIFY_JSON_SCHEMA, webSearch: true, effort: env.llmTransport === 'codex' ? 'low' : 'medium', timeoutMs: VERIFY_TIMEOUT_MS },
-    );
-    costUsd = completion.costUsd ?? 0;
-
-    const validated = validateVerdict(extractJsonObject(completion.text));
-    if (!validated.ok) {
-      console.warn(`verify ${story.lane}: story ${story.id} rejected — ${validated.error}`);
-      return { verification: null, costUsd };
+function batches(checks: Check[], size: number): Check[][] {
+  const out: Check[][] = [];
+  // Keep the highest-ranked remaining story first and group stories about the
+  // same named product or organisation so a search can serve related claims.
+  const remaining = [...checks];
+  while (remaining.length) {
+    const first = remaining.shift()!;
+    const names = first.story.title.match(/\b[A-Z][\w.-]{2,}/g) ?? [];
+    const batch = [first];
+    while (batch.length < size && remaining.length) {
+      const i = remaining.findIndex(c => names.some(name => c.story.title.includes(name)));
+      batch.push(...remaining.splice(Math.max(0, i), 1));
     }
-    return { verification: await setVerification(story.id, validated.value), costUsd };
-  } catch (err) {
-    console.warn(`verify ${story.lane}: story ${story.id} failed — ${errorText(err)}`);
-    return { verification: null, costUsd };
+    out.push(batch);
   }
+  return out;
 }
 
-/**
- * Checks every story that has no current verdict and returns the list with the
- * verdicts filled in. The model calls start together; `LLM_CONCURRENCY` in the
- * transport is what bounds how many actually run at once.
- */
 export async function verifyStories(
   lane: Lane,
   stories: StoryWithLink[],
@@ -112,17 +83,63 @@ export async function verifyStories(
     console.warn(`verify ${lane}: could not load source items: ${errorText(err)}`);
   }
 
-  const results = await Promise.all(due.map((s) => checkStory(s, sources.get(s.id) ?? [], deps)));
-
+  const planned = due.map(s => planCheck(s, sources.get(s.id) ?? []));
   const verdictById = new Map<number, Verification>();
   const tally: Partial<Record<Verdict, number>> = {};
+  const usage: CompletionResult['usage'][] = [];
+  let calls = 0;
   let costUsd = 0;
-  results.forEach((r, i) => {
-    costUsd += r.costUsd;
-    if (!r.verification) return;
-    verdictById.set(due[i].id, r.verification);
-    tally[r.verification.verdict] = (tally[r.verification.verdict] ?? 0) + 1;
-  });
+  const now = deps.now ?? new Date();
+
+  async function checkBatch(batch: Check[], local: boolean): Promise<Check[]> {
+    const user = local ? JSON.stringify(batch.map(({ story, primary, sources }) => ({
+      id: story.id, title: story.title, summary: story.summaryShort, detail: story.summaryDetail,
+      primary, otherTitles: sources.filter(s => s !== primary).map(s => s.title),
+    }))) : batch.map(({ story, sources, mode }) =>
+      `ID ${story.id} | ${mode === 'routine' ? 'ROUTINE' : 'FULL'}\n${buildVerifyUserPrompt(story, sources, now)}`
+    ).join('\n---\n');
+    let answers: ReturnType<typeof batchAnswers>;
+    try {
+      calls++;
+      const completion = await (deps.completer ?? complete)(
+        local ? SOURCE_PROMPT : buildVerifySystemPrompt(), user,
+        { stage: 'verify', schema: local ? SOURCE_BATCH_SCHEMA : WEB_BATCH_SCHEMA, webSearch: !local,
+          effort: local || env.llmTransport === 'codex' ? 'low' : 'medium', timeoutMs: 300_000 },
+      );
+      usage.push(completion.usage);
+      costUsd += completion.costUsd ?? 0;
+      answers = batchAnswers(extractJsonObject(completion.text));
+    } catch (err) {
+      console.warn(`verify ${lane}: batch ${batch.map(c => c.story.id)} failed — ${errorText(err)}`);
+      return [];
+    }
+
+    const deferred: Check[] = [];
+    for (const check of batch) {
+      const { story, primary } = check;
+      const answer = answers.get(story.id);
+      const value = local ? primary && sourceVerdict(primary, answer) : webVerdict(answer);
+      if (!value) {
+        if (local) deferred.push({ ...check, mode: 'full' });
+        else console.warn(`verify ${lane}: invalid or missing answer for story ${story.id}`);
+        continue;
+      }
+      try {
+        const saved = await setVerification(story.id, value, story.updatedAt);
+        verdictById.set(story.id, saved);
+        tally[saved.verdict] = (tally[saved.verdict] ?? 0) + 1;
+      } catch (err) {
+        console.warn(`verify ${lane}: story ${story.id} write failed — ${errorText(err)}`);
+      }
+    }
+    return deferred;
+  }
+
+  const local = planned.filter(c => c.mode === 'source');
+  const deferred = await Promise.all(batches(local, SOURCE_BATCH_SIZE).map(b => checkBatch(b, true)));
+  const web = [...planned.filter(c => c.mode !== 'source'), ...deferred.flat()];
+  await Promise.all(batches(web, WEB_BATCH_SIZE).map(b => checkBatch(b, false)));
+  const sourceBacked = [...verdictById.values()].filter(v => v.method === 'source').length;
 
   const checked = verdictById.size;
   const failed = due.length - checked;
@@ -132,7 +149,7 @@ export async function verifyStories(
       await finishRun(
         runId,
         failed === 0,
-        { lane, due: due.length, checked, failed, ...tally, costUsd: Number(costUsd.toFixed(6)), promptVersion: VERIFY_PROMPT_VERSION },
+        { lane, due: due.length, checked, failed, calls, sourceBacked, ...sumUsage(usage), ...tally, costUsd: Number(costUsd.toFixed(6)), promptVersion: VERIFY_PROMPT_VERSION },
         failed > 0 ? `${failed} of ${due.length} checks failed` : null,
       );
     } catch (err) {
@@ -144,7 +161,7 @@ export async function verifyStories(
     .map(([verdict, count]) => `${count} ${verdict}`)
     .join(', ');
   console.log(
-    `verify ${lane}: ${checked} of ${due.length} checked${summary ? ` (${summary})` : ''}` +
+    `verify ${lane}: ${checked} of ${due.length} checked in ${calls} calls, ${sourceBacked} source-backed${summary ? ` (${summary})` : ''}` +
       `${failed > 0 ? `, ${failed} failed` : ''} | ${formatCost(costUsd)}`,
   );
 

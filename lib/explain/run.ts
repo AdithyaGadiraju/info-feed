@@ -4,8 +4,8 @@
  *
  * It is separate from enrichment because it searches the web, and most of what it
  * explains is too new to be in the model's training data. Batching keeps the fixed
- * per-call overhead to one call per BATCH_SIZE stories; the model only searches for
- * the names it does not know.
+ * per-call overhead to one call per BATCH_SIZE stories. Existing fact-check
+ * research helps the model search only for missing or uncertain facts.
  *
  * `products IS NULL` is the queue, like `story_id IS NULL` for enrichment: a batch
  * that fails writes nothing and its stories are picked up again next time.
@@ -81,6 +81,7 @@ export async function explainStories(stories: Story[], deps: ExplainDeps = {}): 
       try {
         const completion = await completer(system, buildExplainUserPrompt(batch, sources), {
           schema: EXPLAIN_JSON_SCHEMA,
+          stage: 'explain',
           webSearch: true,
           effort: 'low',
           timeoutMs: EXPLAIN_TIMEOUT_MS,
@@ -149,6 +150,7 @@ export async function explainPending(opts: {
           skipped: result.skipped,
           entries: result.entries,
           calls: result.calls,
+          ...result.usage,
           costUsd: Number(result.costUsd.toFixed(6)),
           promptVersion: EXPLAIN_PROMPT_VERSION,
         },

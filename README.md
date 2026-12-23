@@ -15,7 +15,9 @@ context, harness, loop and goal engineering get coined. **ai_gamedev** (labelled
 Gamedev") is AI tooling for making games: new 3D, texture, sprite, animation and audio
 models, Blender add-ons and MCP servers, and AI assistants for game engines. It is
 deliberately wide, ingesting model hubs, GitHub, vendor sites, papers and communities,
-and the prompt keeps niche releases rather than marking them down.
+and the prompt keeps niche releases. Text-to-3D and image-to-3D generators need
+evidence of an advantage over Tripo or Meshy or a useful capability both lack.
+Bare Hugging Face listings for these generators skip the model call.
 
 **events** (labelled "Events") is not news. It holds things to take part in: game jams,
 hackathons and contests; talks, conferences and expos; grants and early-access
@@ -236,10 +238,19 @@ pays the per-call overhead every time. If you run the worker, raise
 `ENRICH_INTERVAL_MIN` to 180 or more. On the default CLI transport none of this is
 billed, it draws on the Claude subscription's rate-limit window instead.
 
-**The fact-check is not in the figures above, and it costs more than enrichment.**
-Measured on 2026-10-07: three checks cost $0.08, $0.08 and $0.12 and took 19-31s each.
-A digest checks up to 8 stories per lane (12 for `ai_gamedev`), so a full run is up
-to 60 checks, about $5-7 on top. A typical run checks far fewer. `VERIFY_STORIES=off` removes the cost.
+**Fact-checking and product explanations** are additional to the figures above.
+A digest checks up to 8 stories per lane (12 for `ai_gamedev`). Routine releases
+and guides with substantial primary text can be checked in batches of six with
+search disabled. A Source-backed verdict needs a matching passage. Unclear cases
+go to live search, grouped by lane and topic in batches of three. Routine claims
+can stop after one search. Consequential claims, events, markets and changed
+evidence require a second search for corroboration or corrections.
+
+Web-checked means the model checked the claim online. Independently verified
+also requires separate sourcing and citations on distinct hosts. Earlier verdicts
+keep their original labels. Reminders and exact duplicates preserve a current
+check. Failed checks stay eligible for the next digest. Product explanations
+reuse current notes and citations. `VERIFY_STORIES=off` disables new checks.
 
 ## LLM transport
 
@@ -254,7 +265,8 @@ in a temporary directory with user config ignored, shell and apps disabled,
 and live web search enabled only for fact-checks and product explanations.
 Use a recent native Codex CLI (tested with 0.179.0). Codex reports token usage
 without dollar costs. The digest logs progress per full batch and totals tokens
-from successful calls. If Codex reports a usage limit, the digest stops launching
+from successful calls, both overall and by stage (enrich, verify, explain).
+If Codex reports a usage limit, the digest stops launching
 new calls. Unfinished checks remain eligible for the next digest.
 For a per-run cap, set `CODEX_DIGEST_MAX_CALLS=25` in `.env`. Blank keeps full
 coverage. The cap counts CLI calls including retries across all lanes, verification
@@ -289,7 +301,7 @@ lib/db/                schema.sql, client, migrate, typed queries  <- the only r
 lib/sources/           one file per source, plus index.ts (runner + pre-filter)
 lib/fetchBody.ts       readable-text extraction for link items
 lib/enrich/            prompt, schema, transport, run  <- clustering, summaries, scores
-lib/verify/            prompt, schema, run  <- the fact-check, one web-search call per digest story
+lib/verify/            policy, prompt, schema, run  <- batched source and web checks
 lib/digest/            picks and fact-checks each lane's best new stories
 scripts/digest.ts      the on-command pipeline
 worker/index.ts        the optional scheduler

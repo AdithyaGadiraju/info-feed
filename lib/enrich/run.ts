@@ -118,7 +118,7 @@ summaryDetail string, a score of 1 or 2 needs summaryDetail null.`;
  */
 async function enrichChunk(
   lane: Lane,
-  items: Item[],
+  batch: Item[],
   stories: Story[],
 ): Promise<{ usage: TokenUsage[]; costUsd: number } & (
   | {
@@ -128,6 +128,23 @@ async function enrichChunk(
     }
   | { ok: false; error: string }
 )> {
+  // After body extraction, a bare Hub id and pipeline tag cannot establish
+  // an advantage over Tripo or Meshy. Keep model cards and papers for review.
+  const listings: number[] = [];
+  const items: Item[] = [];
+  for (const item of batch) {
+    const bareListing = item.source === 'huggingface' && !item.body?.trim() &&
+      (item.title === `${item.externalId} (image-to-3d)` || item.title === `${item.externalId} (text-to-3d)`);
+    if (bareListing) listings.push(item.id);
+    else items.push(item);
+  }
+  if (!items.length) {
+    const applied = await writeWithConnectRetry(lane, () =>
+      applyAssignments(lane, { assignments: [], dropped: listings }),
+    );
+    return { ok: true, applied, usage: [], costUsd: 0, leftover: [] };
+  }
+
   const system = buildSystemPrompt();
   const followed = sourcesConfig.twitterUsers ?? [];
   // en-CA formats a date as YYYY-MM-DD.
@@ -196,7 +213,7 @@ async function enrichChunk(
       if (raised > 0 || droppedAsNoise > 0) {
         console.info(`enrich ${lane}: followed accounts — ${raised} score(s) raised to floor, ${droppedAsNoise} item(s) dropped as noise`);
       }
-      const value = floored.result;
+      const value = { ...floored.result, dropped: [...floored.result.dropped, ...listings] };
       const applied = await writeWithConnectRetry(lane, () => applyAssignments(lane, value));
       return {
         ok: true,
